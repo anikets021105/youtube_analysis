@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Login</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="transitions.js" defer></script>
+</head>
+<body>
+  <main class="page center">
+    <section class="card auth-card">
+      <h1>Login</h1>
+      <p class="muted">Use your credentials to continue.</p>
+
+      <form id="loginForm" class="form">
+        <label for="username">Username</label>
+        <input id="username" name="username" type="text" autocomplete="username" required>
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+
+        <button type="submit">Login</button>
+      </form>
+
+      <p id="errorMsg" class="error hidden">Invalid username or password.</p>
+      <p class="note">Demo credentials: <code>admin/admin123</code> or <code>viewer/view123</code></p>
+      <p class="note"><a href="index.html" class="link-btn">Back to Landing</a></p>
+    </section>
+  </main>
+
+  <script>
+    const USERS = [
+      { username: "admin", password: "admin123", role: "admin" },
+      { username: "viewer", password: "view123", role: "viewer" },
+    ];
+
+    const form = document.getElementById("loginForm");
+    const errorMsg = document.getElementById("errorMsg");
+
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const username = document.getElementById("username").value.trim();
+      const password = document.getElementById("password").value;
+
+      const matched = USERS.find((u) => u.username === username && u.password === password);
+      if (matched) {
+        sessionStorage.setItem("isAdminAuth", "true");
+        sessionStorage.setItem("isAuth", "true");
+        sessionStorage.setItem("role", matched.role);
+        sessionStorage.setItem("authAt", String(Date.now()));
+        sessionStorage.setItem("lastActiveAt", String(Date.now()));
+        window.location.href = "dashboard.html";
+      } else {
+        errorMsg.classList.remove("hidden");
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="transitions.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <div>
+        <h1 id="pageHeading">Dashboard</h1>
+        <p id="roleBadge" class="note"></p>
+      </div>
+      <div class="actions">
+        <button id="exportSummaryBtn" class="btn-secondary admin-only">Export Summary</button>
+        <button id="exportKpiBtn" class="btn-secondary admin-only">Export KPI CSV</button>
+        <button id="logoutBtn" class="btn-secondary">Logout</button>
+      </div>
+    </header>
+
+    <section class="grid">
+      <article class="card kpi">
+        <h2>Total Events</h2>
+        <p id="kpiTotalEvents" class="value">-</p>
+      </article>
+      <article class="card kpi">
+        <h2>Total Purchases</h2>
+        <p id="kpiTotalPurchases" class="value">-</p>
+      </article>
+      <article class="card kpi">
+        <h2>Total Views</h2>
+        <p id="kpiTotalViews" class="value">-</p>
+      </article>
+      <article class="card kpi">
+        <h2>Conversion</h2>
+        <p id="kpiConversion" class="value">-</p>
+      </article>
+    </section>
+
+    <section id="adminPanel" class="card">
+      <h2>Data Source</h2>
+      <p class="muted">Auto-load from folder (if served via local server): <code>top.csv</code>, <code>most_viewed.csv</code>, <code>event_counts.csv</code>, <code>daily_trend.csv</code></p>
+      <p class="muted">Manual upload fallback is available below.</p>
+      <p id="statusMsg" class="note"></p>
+      <div class="upload-grid">
+        <div>
+          <label for="topFile">Top Selling CSV</label>
+          <input id="topFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label for="viewFile">Most Viewed CSV</label>
+          <input id="viewFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label for="eventFile">Event Counts CSV</label>
+          <input id="eventFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label for="trendFile">Trend CSV</label>
+          <input id="trendFile" type="file" accept=".csv">
+        </div>
+      </div>
+      <button id="loadBtn">Load Uploaded CSVs</button>
+    </section>
+
+    <section class="chart-grid">
+      <article class="card">
+        <h2>Top Selling Products</h2>
+        <canvas id="topChart"></canvas>
+      </article>
+      <article class="card">
+        <h2>Most Viewed Products</h2>
+        <canvas id="viewChart"></canvas>
+      </article>
+      <article class="card">
+        <h2>Event Distribution</h2>
+        <canvas id="eventChart"></canvas>
+      </article>
+      <article class="card">
+        <h2>Trend</h2>
+        <canvas id="trendChart"></canvas>
+      </article>
+    </section>
+
+    <section class="card">
+      <h2>Insights</h2>
+      <ul id="insightList" class="list">
+        <li>Waiting for data...</li>
+      </ul>
+    </section>
+  </main>
+
+  <script>
+    const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+    const REQUIRED = {
+      top: ["product_id", "purchases"],
+      view: ["product_id", "views"],
+      event: ["event_type", "total_events"],
+      trend: ["total_events"],
+    };
+
+    let currentData = { top: [], view: [], events: [], trend: [] };
+    let charts = { top: null, view: null, event: null, trend: null };
+
+    function logout() {
+      sessionStorage.removeItem("isAdminAuth");
+      sessionStorage.removeItem("role");
+      sessionStorage.removeItem("authAt");
+      sessionStorage.removeItem("lastActiveAt");
+      window.location.href = "login.html";
+    }
+
+    function ensureAuth() {
+      if (sessionStorage.getItem("isAdminAuth") !== "true") {
+        window.location.href = "login.html";
+        return;
+      }
+      const lastActiveAt = Number(sessionStorage.getItem("lastActiveAt") || Date.now());
+      if (Date.now() - lastActiveAt > SESSION_TIMEOUT_MS) {
+        alert("Session expired due to inactivity.");
+        logout();
+      }
+    }
+
+    function touchActivity() {
+      sessionStorage.setItem("lastActiveAt", String(Date.now()));
+    }
+
+    ensureAuth();
+    ["click", "keydown", "mousemove", "scroll"].forEach((evt) => {
+      document.addEventListener(evt, touchActivity, { passive: true });
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", logout);
+
+    const role = sessionStorage.getItem("role") || "viewer";
+    document.getElementById("roleBadge").textContent = `Signed in as: ${role.toUpperCase()}`;
+    const heading = document.getElementById("pageHeading");
+    heading.textContent = role === "admin" ? "Admin Dashboard" : "Viewer Dashboard";
+    document.title = role === "admin" ? "Admin Dashboard" : "Viewer Dashboard";
+
+    if (role !== "admin") {
+      document.getElementById("adminPanel").classList.add("hidden");
+      document.querySelectorAll(".admin-only").forEach((el) => el.classList.add("hidden"));
+    }
+
+    const statusMsg = document.getElementById("statusMsg");
+
+    function parseCsvLine(line) {
+      const result = [];
+      let value = "";
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            value += '"';
+            i += 1;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === "," && !inQuotes) {
+          result.push(value.trim());
+          value = "";
+        } else {
+          value += ch;
+        }
+      }
+      result.push(value.trim());
+      return result.map((x) => x.replace(/^"|"$/g, ""));
+    }
+
+    function parseCsv(text) {
+      const lines = text.split(/\r?\n/).filter((x) => x.trim().length > 0);
+      if (lines.length < 2) return [];
+      const headers = parseCsvLine(lines[0]);
+      return lines.slice(1).map((line) => {
+        const cols = parseCsvLine(line);
+        const row = {};
+        headers.forEach((h, idx) => {
+          row[h] = cols[idx] ?? "";
+        });
+        return row;
+      });
+    }
+
+    function toNum(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    }
+
+    function sumCol(rows, col) {
+      return rows.reduce((acc, r) => acc + toNum(r[col]), 0);
+    }
+
+    function validateColumns(rows, required, name) {
+      if (!rows.length) return `${name}: empty file`;
+      const keys = Object.keys(rows[0]);
+      const missing = required.filter((c) => !keys.includes(c));
+      if (missing.length) return `${name}: missing columns -> ${missing.join(", ")}`;
+      return "";
+    }
+
+    function setText(id, text) {
+      document.getElementById(id).textContent = text;
+    }
+
+    function renderCharts(top, view, events, trend) {
+      const t = [...top].sort((a, b) => toNum(b.purchases) - toNum(a.purchases));
+      const v = [...view].sort((a, b) => toNum(b.views) - toNum(a.views));
+      const e = [...events].sort((a, b) => toNum(b.total_events) - toNum(a.total_events));
+
+      const trendLabels = trend.map((r) => r.day || r.date || Object.values(r)[0]);
+      const trendVals = trend.map((r) => toNum(r.total_events));
+
+      if (charts.top) charts.top.destroy();
+      if (charts.view) charts.view.destroy();
+      if (charts.event) charts.event.destroy();
+      if (charts.trend) charts.trend.destroy();
+
+      charts.top = new Chart(document.getElementById("topChart"), {
+        type: "bar",
+        data: {
+          labels: t.map((x) => x.product_id),
+          datasets: [{ label: "Purchases", data: t.map((x) => toNum(x.purchases)) }],
+        },
+      });
+
+      charts.view = new Chart(document.getElementById("viewChart"), {
+        type: "bar",
+        data: {
+          labels: v.map((x) => x.product_id),
+          datasets: [{ label: "Views", data: v.map((x) => toNum(x.views)) }],
+        },
+      });
+
+      charts.event = new Chart(document.getElementById("eventChart"), {
+        type: "pie",
+        data: {
+          labels: e.map((x) => x.event_type),
+          datasets: [{ data: e.map((x) => toNum(x.total_events)) }],
+        },
+      });
+
+      charts.trend = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: {
+          labels: trendLabels,
+          datasets: [{ label: "Total Events", data: trendVals, tension: 0.25 }],
+        },
+      });
+    }
+
+    function renderInsights(top, view, events, trend) {
+      const topSorted = [...top].sort((a, b) => toNum(b.purchases) - toNum(a.purchases));
+      const viewSorted = [...view].sort((a, b) => toNum(b.views) - toNum(a.views));
+      const evtSorted = [...events].sort((a, b) => toNum(b.total_events) - toNum(a.total_events));
+      const trendDates = trend.map((r) => r.day || r.date || Object.values(r)[0]).filter(Boolean);
+
+      const topNames = topSorted.slice(0, 2).map((x) => x.product_id).filter(Boolean).join(", ") || "NA";
+      const mostViewed = viewSorted[0]?.product_id || "NA";
+      const highestEvent = evtSorted[0]?.event_type || "NA";
+      const minDate = trendDates.length ? trendDates[0] : "NA";
+      const maxDate = trendDates.length ? trendDates[trendDates.length - 1] : "NA";
+
+      const insightList = document.getElementById("insightList");
+      insightList.innerHTML = "";
+      [
+        `Top Selling Products: ${topNames}`,
+        `Most Viewed Product: ${mostViewed}`,
+        `Highest Event Type: ${highestEvent}`,
+        `Trend Range: ${minDate} to ${maxDate}`,
+      ].forEach((text) => {
+        const li = document.createElement("li");
+        li.textContent = text;
+        insightList.appendChild(li);
+      });
+    }
+
+    function renderDashboard(top, view, events, trend) {
+      const totalEvents = sumCol(events, "total_events");
+      const totalPurchases = sumCol(top, "purchases");
+      const totalViews = sumCol(view, "views");
+      const conversion = totalViews > 0 ? (totalPurchases / totalViews) * 100 : 0;
+
+      setText("kpiTotalEvents", String(totalEvents));
+      setText("kpiTotalPurchases", String(totalPurchases));
+      setText("kpiTotalViews", String(totalViews));
+      setText("kpiConversion", `${conversion.toFixed(2)}%`);
+
+      currentData = { top, view, events, trend };
+      renderInsights(top, view, events, trend);
+      renderCharts(top, view, events, trend);
+    }
+
+    async function readFileAsText(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = reject;
+        reader.readAsText(file);
+      });
+    }
+
+    function validateAll(top, view, event, trend) {
+      const errors = [
+        validateColumns(top, REQUIRED.top, "top.csv"),
+        validateColumns(view, REQUIRED.view, "most_viewed.csv"),
+        validateColumns(event, REQUIRED.event, "event_counts.csv"),
+        validateColumns(trend, REQUIRED.trend, "daily_trend.csv"),
+      ].filter(Boolean);
+      return errors;
+    }
+
+    function downloadFile(filename, content, type) {
+      const blob = new Blob([content], { type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById("exportSummaryBtn").addEventListener("click", () => {
+      const lines = Array.from(document.querySelectorAll("#insightList li")).map((li) => li.textContent);
+      const summary = `Dashboard Summary\nRole: ${role}\nGenerated: ${new Date().toISOString()}\n\n${lines.join("\n")}\n`;
+      downloadFile("dashboard_summary.txt", summary, "text/plain");
+    });
+
+    document.getElementById("exportKpiBtn").addEventListener("click", () => {
+      const csv = [
+        "metric,value",
+        `total_events,${document.getElementById("kpiTotalEvents").textContent}`,
+        `total_purchases,${document.getElementById("kpiTotalPurchases").textContent}`,
+        `total_views,${document.getElementById("kpiTotalViews").textContent}`,
+        `conversion,${document.getElementById("kpiConversion").textContent}`,
+      ].join("\n");
+      downloadFile("kpi_snapshot.csv", csv, "text/csv");
+    });
+
+    async function autoLoadFromApi() {
+      try {
+        const resp = await fetch("/api/dashboard");
+        if (!resp.ok) throw new Error("api unavailable");
+        const payload = await resp.json();
+        const errors = validateAll(payload.top || [], payload.view || [], payload.events || [], payload.trend || []);
+        if (errors.length) throw new Error(errors.join("; "));
+        renderDashboard(payload.top, payload.view, payload.events, payload.trend);
+        statusMsg.textContent = "Loaded data from backend API.";
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function autoLoadFromLocalCsv() {
+      const files = ["top.csv", "most_viewed.csv", "event_counts.csv", "daily_trend.csv"];
+      try {
+        const texts = await Promise.all(files.map((f) => fetch(f).then((r) => {
+          if (!r.ok) throw new Error("fetch failed");
+          return r.text();
+        })));
+        const [topT, viewT, eventT, trendT] = texts;
+        const top = parseCsv(topT);
+        const view = parseCsv(viewT);
+        const event = parseCsv(eventT);
+        const trend = parseCsv(trendT);
+        const errors = validateAll(top, view, event, trend);
+        if (errors.length) {
+          statusMsg.textContent = errors.join(" | ");
+          return false;
+        }
+        renderDashboard(top, view, event, trend);
+        statusMsg.textContent = "Auto-loaded CSVs from current folder.";
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    document.getElementById("loadBtn").addEventListener("click", async () => {
+      const topFile = document.getElementById("topFile").files[0];
+      const viewFile = document.getElementById("viewFile").files[0];
+      const eventFile = document.getElementById("eventFile").files[0];
+      const trendFile = document.getElementById("trendFile").files[0];
+
+      if (!topFile || !viewFile || !eventFile || !trendFile) {
+        statusMsg.textContent = "Please upload all 4 CSV files.";
+        return;
+      }
+
+      const [topT, viewT, eventT, trendT] = await Promise.all([
+        readFileAsText(topFile),
+        readFileAsText(viewFile),
+        readFileAsText(eventFile),
+        readFileAsText(trendFile),
+      ]);
+      const top = parseCsv(topT);
+      const view = parseCsv(viewT);
+      const event = parseCsv(eventT);
+      const trend = parseCsv(trendT);
+      const errors = validateAll(top, view, event, trend);
+      if (errors.length) {
+        statusMsg.textContent = errors.join(" | ");
+        return;
+      }
+      renderDashboard(top, view, event, trend);
+      statusMsg.textContent = "Dashboard updated from uploaded CSVs.";
+    });
+
+    (async () => {
+      const apiLoaded = await autoLoadFromApi();
+      if (!apiLoaded) {
+        const csvLoaded = await autoLoadFromLocalCsv();
+        if (!csvLoaded) {
+          statusMsg.textContent = role === "admin"
+            ? "Auto-load unavailable. Run via local server or upload CSVs manually."
+            : "Auto-load unavailable in file mode. Ask admin to run local server or upload CSVs.";
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

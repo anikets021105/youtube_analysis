@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>E-commerce Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Sora:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="transitions.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+  <main class="page">
+    <header class="topbar">
+      <div>
+        <h1 id="pageHeading">E-commerce Analytics Dashboard</h1>
+        <p id="roleBadge" class="note"></p>
+      </div>
+      <div class="actions">
+        <button id="logoutBtn" class="btn-secondary">Logout</button>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Data Loader</h2>
+      <p class="muted">One-click options: load from <code>ecommerce_events.ndjson</code> or from local CSV files.</p>
+      <div class="upload-grid">
+        <div>
+          <label for="eventsFile">Events NDJSON</label>
+          <input id="eventsFile" type="file" accept=".ndjson,.json,.jsonl">
+        </div>
+        <div>
+          <label for="topFile">Top Selling CSV</label>
+          <input id="topFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label for="viewFile">Most Viewed CSV</label>
+          <input id="viewFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label for="eventFile">Event Counts CSV</label>
+          <input id="eventFile" type="file" accept=".csv">
+        </div>
+        <div>
+          <label for="trendFile">Trend CSV</label>
+          <input id="trendFile" type="file" accept=".csv">
+        </div>
+      </div>
+      <div class="actions">
+        <button id="loadNdjsonBtn">Load ./ecommerce_events.ndjson</button>
+        <button id="loadCsvBtn" class="btn-secondary">Load ./top.csv + CSV set</button>
+        <button id="loadUploadBtn" class="btn-secondary">Load Uploaded Files</button>
+      </div>
+      <p id="statusMsg" class="note">Waiting for data.</p>
+    </section>
+
+    <section class="grid">
+      <article class="card kpi">
+        <h2>Total Events</h2>
+        <p id="kpiTotalEvents" class="value">-</p>
+      </article>
+      <article class="card kpi">
+        <h2>Total Purchases</h2>
+        <p id="kpiTotalPurchases" class="value">-</p>
+      </article>
+      <article class="card kpi">
+        <h2>Total Views</h2>
+        <p id="kpiTotalViews" class="value">-</p>
+      </article>
+      <article class="card kpi">
+        <h2>Top Product</h2>
+        <p id="kpiTopProduct" class="value">-</p>
+      </article>
+    </section>
+
+    <section class="chart-grid">
+      <article class="card">
+        <h2>Top Selling Products</h2>
+        <canvas id="topChart"></canvas>
+      </article>
+      <article class="card">
+        <h2>Most Viewed Products</h2>
+        <canvas id="viewChart"></canvas>
+      </article>
+      <article class="card">
+        <h2>Event Distribution</h2>
+        <canvas id="eventChart"></canvas>
+      </article>
+      <article class="card">
+        <h2>Daily Trend</h2>
+        <canvas id="trendChart"></canvas>
+      </article>
+    </section>
+  </main>
+
+  <script>
+    const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
+    const charts = { top: null, view: null, event: null, trend: null };
+
+    function ensureAuth() {
+      const ok = sessionStorage.getItem("isAdminAuth") === "true" || sessionStorage.getItem("isAuth") === "true";
+      if (!ok) {
+        window.location.href = "index.html";
+        return false;
+      }
+      const lastActiveAt = Number(sessionStorage.getItem("lastActiveAt") || Date.now());
+      if (Date.now() - lastActiveAt > SESSION_TIMEOUT_MS) {
+        alert("Session expired due to inactivity.");
+        logout();
+        return false;
+      }
+      return true;
+    }
+
+    function logout() {
+      sessionStorage.clear();
+      window.location.href = "index.html";
+    }
+
+    function touchActivity() {
+      sessionStorage.setItem("lastActiveAt", String(Date.now()));
+    }
+
+    if (!ensureAuth()) {
+      throw new Error("Unauthorized");
+    }
+
+    ["click", "keydown", "mousemove", "scroll"].forEach((evt) => {
+      document.addEventListener(evt, touchActivity, { passive: true });
+    });
+    document.getElementById("logoutBtn").addEventListener("click", logout);
+
+    const role = sessionStorage.getItem("role") || "viewer";
+    document.getElementById("roleBadge").textContent = "Signed in as: " + role.toUpperCase();
+
+    Chart.defaults.font.family = "Manrope, Segoe UI, Arial, sans-serif";
+    Chart.defaults.font.size = 13;
+    Chart.defaults.color = "#b9c9e5";
+    Chart.defaults.plugins.legend.labels.usePointStyle = true;
+    Chart.defaults.plugins.legend.labels.boxWidth = 10;
+
+    function cartesianOptions() {
+      return {
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            labels: { color: "#b9c9e5", font: { size: 12, weight: "600" } },
+          },
+        },
+        scales: {
+          x: {
+            ticks: {
+              color: "#b9c9e5",
+              maxRotation: 25,
+              minRotation: 0,
+              font: { size: 12, weight: "600" },
+            },
+            grid: { color: "rgba(69, 96, 138, 0.18)" },
+          },
+          y: {
+            ticks: { color: "#b9c9e5", font: { size: 12, weight: "600" } },
+            grid: { color: "rgba(69, 96, 138, 0.2)" },
+          },
+        },
+      };
+    }
+
+    function pieOptions() {
+      return {
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            position: "right",
+            labels: { color: "#c7d5ee", font: { size: 12, weight: "600" } },
+          },
+        },
+      };
+    }
+
+    function setStatus(msg) {
+      document.getElementById("statusMsg").textContent = msg;
+    }
+
+    function parseCsvLine(line) {
+      const result = [];
+      let value = "";
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i];
+        if (ch === "\"") {
+          if (inQuotes && line[i + 1] === "\"") {
+            value += "\"";
+            i += 1;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if (ch === "," && !inQuotes) {
+          result.push(value.trim());
+          value = "";
+        } else {
+          value += ch;
+        }
+      }
+      result.push(value.trim());
+      return result.map((x) => x.replace(/^"|"$/g, ""));
+    }
+
+    function parseCsv(text) {
+      const lines = text.split(/\r?\n/).filter((x) => x.trim().length > 0);
+      if (lines.length < 2) return [];
+      const headers = parseCsvLine(lines[0]);
+      return lines.slice(1).map((line) => {
+        const cols = parseCsvLine(line);
+        const row = {};
+        headers.forEach((h, idx) => {
+          row[h] = cols[idx] ?? "";
+        });
+        return row;
+      });
+    }
+
+    function parseNdjson(text) {
+      return text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l));
+    }
+
+    function toNum(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? n : 0;
+    }
+
+    function computeFromEvents(events) {
+      const purchases = {};
+      const views = {};
+      const eventCounts = {};
+      const trend = {};
+
+      for (const e of events) {
+        const product = e.product_id || "UNKNOWN";
+        const eventType = e.event_type || "UNKNOWN";
+        const day = String(e.timestamp || "").slice(0, 10);
+
+        eventCounts[eventType] = (eventCounts[eventType] || 0) + 1;
+        if (eventType === "purchase") purchases[product] = (purchases[product] || 0) + 1;
+        if (eventType === "product_click") views[product] = (views[product] || 0) + 1;
+        if (day) trend[day] = (trend[day] || 0) + 1;
+      }
+
+      const top = Object.entries(purchases)
+        .sort((a, b) => b[1] - a[1])
+        .map(([product_id, purchases]) => ({ product_id, purchases }));
+
+      const view = Object.entries(views)
+        .sort((a, b) => b[1] - a[1])
+        .map(([product_id, views]) => ({ product_id, views }));
+
+      const eventsRows = Object.entries(eventCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([event_type, total_events]) => ({ event_type, total_events }));
+
+      const trendRows = Object.entries(trend)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([day, total_events]) => ({ day, total_events }));
+
+      return { top, view, eventsRows, trendRows };
+    }
+
+    function destroyCharts() {
+      Object.keys(charts).forEach((k) => {
+        if (charts[k]) charts[k].destroy();
+      });
+    }
+
+    function renderDashboard(top, view, eventsRows, trendRows) {
+      const totalEvents = eventsRows.reduce((acc, r) => acc + toNum(r.total_events), 0);
+      const totalPurchases = top.reduce((acc, r) => acc + toNum(r.purchases), 0);
+      const totalViews = view.reduce((acc, r) => acc + toNum(r.views), 0);
+      const topProduct = top[0] ? top[0].product_id : "-";
+
+      document.getElementById("kpiTotalEvents").textContent = String(totalEvents);
+      document.getElementById("kpiTotalPurchases").textContent = String(totalPurchases);
+      document.getElementById("kpiTotalViews").textContent = String(totalViews);
+      document.getElementById("kpiTopProduct").textContent = topProduct;
+
+      destroyCharts();
+
+      charts.top = new Chart(document.getElementById("topChart"), {
+        type: "bar",
+        data: {
+          labels: top.map((x) => x.product_id),
+          datasets: [{ label: "Purchases", data: top.map((x) => toNum(x.purchases)) }],
+        },
+        options: cartesianOptions(),
+      });
+
+      charts.view = new Chart(document.getElementById("viewChart"), {
+        type: "bar",
+        data: {
+          labels: view.map((x) => x.product_id),
+          datasets: [{ label: "Views", data: view.map((x) => toNum(x.views)) }],
+        },
+        options: cartesianOptions(),
+      });
+
+      charts.event = new Chart(document.getElementById("eventChart"), {
+        type: "pie",
+        data: {
+          labels: eventsRows.map((x) => x.event_type),
+          datasets: [{ label: "Events", data: eventsRows.map((x) => toNum(x.total_events)) }],
+        },
+        options: pieOptions(),
+      });
+
+      charts.trend = new Chart(document.getElementById("trendChart"), {
+        type: "line",
+        data: {
+          labels: trendRows.map((x) => x.day),
+          datasets: [{ label: "Total Events", data: trendRows.map((x) => toNum(x.total_events)), tension: 0.25 }],
+        },
+        options: cartesianOptions(),
+      });
+    }
+
+    function readFileAsText(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = reject;
+        reader.readAsText(file);
+      });
+    }
+
+    async function loadFromSampleNdjson() {
+      const response = await fetch("./ecommerce_events.ndjson");
+      if (!response.ok) throw new Error("Could not load ecommerce_events.ndjson");
+      const text = await response.text();
+      const events = parseNdjson(text);
+      const data = computeFromEvents(events);
+      renderDashboard(data.top, data.view, data.eventsRows, data.trendRows);
+      setStatus("Loaded from ./ecommerce_events.ndjson");
+    }
+
+    async function loadFromCsvSet() {
+      const files = ["top.csv", "most_viewed.csv", "event_counts.csv", "daily_trend.csv"];
+      const [topText, viewText, eventText, trendText] = await Promise.all(
+        files.map((f) => fetch(f).then((r) => {
+          if (!r.ok) throw new Error("Missing file: " + f);
+          return r.text();
+        }))
+      );
+
+      const top = parseCsv(topText);
+      const view = parseCsv(viewText);
+      const eventsRows = parseCsv(eventText);
+      const trendRows = parseCsv(trendText);
+
+      renderDashboard(top, view, eventsRows, trendRows);
+      setStatus("Loaded from local CSV files.");
+    }
+
+    document.getElementById("loadNdjsonBtn").addEventListener("click", async () => {
+      try {
+        await loadFromSampleNdjson();
+      } catch (e) {
+        setStatus("NDJSON load failed: " + e.message);
+      }
+    });
+
+    document.getElementById("loadCsvBtn").addEventListener("click", async () => {
+      try {
+        await loadFromCsvSet();
+      } catch (e) {
+        setStatus("CSV load failed: " + e.message);
+      }
+    });
+
+    document.getElementById("loadUploadBtn").addEventListener("click", async () => {
+      try {
+        const ndjsonFile = document.getElementById("eventsFile").files[0];
+        if (ndjsonFile) {
+          const text = await readFileAsText(ndjsonFile);
+          const events = parseNdjson(text);
+          const data = computeFromEvents(events);
+          renderDashboard(data.top, data.view, data.eventsRows, data.trendRows);
+          setStatus("Loaded from uploaded NDJSON.");
+          return;
+        }
+
+        const topFile = document.getElementById("topFile").files[0];
+        const viewFile = document.getElementById("viewFile").files[0];
+        const eventFile = document.getElementById("eventFile").files[0];
+        const trendFile = document.getElementById("trendFile").files[0];
+        if (!topFile || !viewFile || !eventFile || !trendFile) {
+          setStatus("Upload NDJSON file or upload all 4 CSV files.");
+          return;
+        }
+
+        const [topText, viewText, eventText, trendText] = await Promise.all([
+          readFileAsText(topFile),
+          readFileAsText(viewFile),
+          readFileAsText(eventFile),
+          readFileAsText(trendFile),
+        ]);
+
+        renderDashboard(parseCsv(topText), parseCsv(viewText), parseCsv(eventText), parseCsv(trendText));
+        setStatus("Loaded from uploaded CSV files.");
+      } catch (e) {
+        setStatus("Upload load failed: " + e.message);
+      }
+    });
+
+    setStatus("No data loaded yet. Use one of the load buttons above.");
+  </script>
+</body>
+</html>
